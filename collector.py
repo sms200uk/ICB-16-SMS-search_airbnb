@@ -1,6 +1,7 @@
 import argparse
 import base64
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -93,6 +94,27 @@ def remote_search(search=None, *, place_id="", acp_id=""):
     response.raise_for_status()
     if "json" not in response.headers.get("content-type", ""):
         raise ValueError("검색 응답이 JSON이 아닙니다.")
+    return response.json()
+
+
+def fetch_search_feed(search):
+    """Retrieve a StaysSearch-shaped response from an operator-configured data provider."""
+    endpoint = os.environ.get("STAYS_SEARCH_FEED_URL", "").strip()
+    parts = urlsplit(endpoint)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        raise ValueError("관리자가 승인된 HTTPS 검색 공급 URL을 설정해야 합니다.")
+    token = os.environ.get("STAYS_SEARCH_FEED_TOKEN", "")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    filters = dict(asdict(search), locale="ko", currency="KRW")
+    try:
+        response = httpx.get(endpoint, params=filters, headers=headers, timeout=20, follow_redirects=False)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        raise ValueError(f"검색 공급자가 HTTP {error.response.status_code}를 반환했습니다.") from error
+    except httpx.RequestError as error:
+        raise ValueError("검색 공급자에 연결하지 못했습니다.") from error
+    if "json" not in response.headers.get("content-type", "").lower():
+        raise ValueError("검색 공급자가 JSON 응답을 반환하지 않았습니다.")
     return response.json()
 
 

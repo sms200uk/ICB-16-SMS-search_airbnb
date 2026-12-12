@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from dataclasses import asdict
 from datetime import date
@@ -9,7 +10,7 @@ import httpx
 import streamlit as st
 
 from analysis_data import analyze, preview, won
-from collector import Search, collect_detail, history, load_stays, read_detail, remote_search, save_search
+from collector import Search, collect_detail, fetch_search_feed, history, load_stays, read_detail, save_search
 
 st.set_page_config(page_title="Airbnb 숙소 탐색", page_icon="🏝️", layout="wide")
 st.html("""<style>
@@ -41,6 +42,7 @@ def route_url(page, **values):
 for route, label in pages.items():
     st.sidebar.markdown(f"[{label}]({route_url(route)})")
 
+feed_enabled = bool(os.environ.get("STAYS_SEARCH_FEED_URL", "").strip())
 with st.sidebar.form("search_conditions"):
     st.subheader("검색 조건")
     countries = ["베트남", "대한민국", "일본", "태국", "싱가포르", "미국", "프랑스", "기타"]
@@ -52,14 +54,26 @@ with st.sidebar.form("search_conditions"):
     checkin = st.date_input("체크인", value=date.fromisoformat(active.checkin))
     checkout = st.date_input("체크아웃", value=date.fromisoformat(active.checkout))
     adults = st.number_input("성인", min_value=1, max_value=16, value=active.adults)
-    if st.form_submit_button("검색 조건 적용", type="primary"):
+    search_now = st.form_submit_button("검색 및 저장", type="primary", disabled=not feed_enabled)
+    show_saved = st.form_submit_button("저장된 결과 조회")
+    if not feed_enabled:
+        st.caption("자동 검색에 사용할 데이터 공급자가 아직 설정되지 않았습니다.")
+    if search_now or show_saved:
         country = other_country if country_option == "기타" else country_option
         try:
             search = Search(country.strip(), city.strip(), checkin.isoformat(), checkout.isoformat(), int(adults))
         except ValueError as error:
             st.error(str(error))
         else:
-            st.query_params.from_dict(dict(asdict(search), page="collect"))
+            if search_now:
+                try:
+                    with st.spinner("검색 결과를 가져오는 중입니다..."):
+                        count = save_search(fetch_search_feed(search), search=search)
+                except ValueError as error:
+                    st.error(str(error))
+                    st.stop()
+                st.session_state.search_message = f"검색 응답의 숙소 {count}건을 저장했습니다."
+            st.query_params.from_dict(dict(asdict(search), page="list"))
             st.rerun()
 
 path = active.path
@@ -69,6 +83,8 @@ visible = rows or (preview() if sample else [])
 by_id = {row["id"]: row for row in visible}
 price_label = f"{active.nights}박 총액"
 st.title(f"{active.city} 숙소 탐색")
+if "search_message" in st.session_state:
+    st.success(st.session_state.pop("search_message"))
 st.caption(f"{active.country} · {active.checkin} ~ {active.checkout} · 성인 {active.adults}명 · KRW")
 if sample:
     st.info("첨부 화면에 보이는 숙소 4건을 옮긴 미리보기입니다. 숙소 ID, 이미지 URL, 상세 원본은 수집 후 표시됩니다.")
@@ -128,23 +144,15 @@ elif current == "eda":
 
 elif current == "collect":
     st.header("상세 수집기")
-    with st.expander("검색 결과 가져오기", expanded=not rows):
+    with st.expander("검색 결과 파일 가져오기"):
         uploaded = st.file_uploader("StaysSearch Response JSON", type="json")
-        allowed = st.checkbox("Airbnb 자동 접근이 허용된 환경입니다.")
-        st.caption("현재 검색 조건과 일치하는 응답 파일을 선택해 주세요.")
-        place_id = st.text_input("placeId (선택)", help="도시 자동완성 요청에서 확인한 값을 입력합니다.")
-        acp_id = st.text_input("acpId (선택)", help="도시 자동완성 요청에서 확인한 값을 입력합니다.")
-        left, right = st.columns(2)
-        from_file = left.button("JSON 가져오기", disabled=uploaded is None)
-        from_live = right.button("POST 검색 실행", disabled=not allowed)
-        if from_file or from_live:
+        st.caption("자동 검색을 사용할 수 없는 경우 현재 조건과 일치하는 응답을 가져옵니다.")
+        if st.button("JSON 가져오기", disabled=uploaded is None):
             try:
-                document = (remote_search(active, place_id=place_id.strip(), acp_id=acp_id.strip())
-                            if from_live else json.load(uploaded))
-                count = save_search(document, search=active)
+                count = save_search(json.load(uploaded), search=active)
                 st.session_state.import_message = f"응답의 숙소 {count}건을 저장했습니다."
                 st.rerun()
-            except (ValueError, httpx.HTTPError) as error:
+            except ValueError as error:
                 st.error(str(error))
     if "import_message" in st.session_state:
         st.success(st.session_state.pop("import_message"))
@@ -158,6 +166,7 @@ elif current == "collect":
     columns[1].metric("최근 시도 실패", sum(status == "실패" for status in latest.values()))
     columns[2].metric("시도 전", len(rows) - len(latest))
 
+    allowed = st.checkbox("상세 페이지 자동 접근이 허용된 환경입니다.")
     files = st.file_uploader("저장한 상세 HTML · 파일명은 숙소ID.html", type=["html", "htm"],
                              accept_multiple_files=True, key="details")
     html_by_id = {file.name.rsplit(".", 1)[0]: file for file in files}

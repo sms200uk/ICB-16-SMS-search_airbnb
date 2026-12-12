@@ -17,6 +17,17 @@ uv run streamlit run app.py
 uv run marimo run notebook.py
 ```
 
+## JSON 업로드 없는 자동 검색
+
+앱 관리자가 사용 승인을 받은 숙소 검색 공급자를 연결하면 사이드바의 **검색 및 저장** 버튼이 활성화됩니다. Community Cloud에서는 앱의 Secrets에 아래 값들을 최상위 항목으로 설정합니다.
+
+```toml
+STAYS_SEARCH_FEED_URL = "https://example.org/stays/search"
+STAYS_SEARCH_FEED_TOKEN = "공급자가 발급한 토큰"
+```
+
+토큰을 사용하지 않는 공급자라면 해당 항목을 생략합니다. 앱은 HTTPS GET 요청에 `country`, `city`, `checkin`, `checkout`, `adults`, `locale=ko`, `currency=KRW`를 전달합니다. 공급자나 연동 서버는 KRW 총액이 들어 있는 StaysSearch 호환 JSON을 반환해야 합니다. 공급 URL을 설정하기 전에는 저장된 결과를 조회하거나 파일 가져오기를 사용할 수 있습니다.
+
 ## 검색 결과와 상세 수집
 
 1. 개발자 도구 Network에서 StaysSearch 요청의 **Response**를 JSON 파일로 저장합니다.
@@ -33,8 +44,3 @@ uv run marimo run notebook.py
 Airbnb 이용약관이 자동 수집을 제한하므로 자동 접근이 허용된 환경에서만 **POST 검색 실행** 및 원격 상세 수집을 사용합니다. CLI에서 해당 옵션은 `uv run python collector.py --authorized-live`입니다. POST는 제공된 persisted query 해시와 Payload를 사용하며, 해시가 바뀌거나 서버가 요청을 거부하면 현재 Response JSON을 가져옵니다. 현재 검색기는 단일 응답을 처리합니다. [Airbnb 이용약관](https://www.airbnb.com/help/article/2857)
 
 검색 결과와 상세 시도 이력은 `data/stays.sqlite3`에 저장됩니다. 원본 파일은 보관하지 않습니다. 목록 수집 전에는 첨부 스크린샷에서 전사한 4건을 표시합니다. 해당 표본에는 숙소 ID, 원본 URL과 이미지 주소가 없습니다.
-
-## 여러 도시 검색과 Community Cloud
-
-사이드바에서 국가, 도시, 날짜, 인원을 지정하면 검색 조건별로 데이터를 불러와 저장할 수 있습니다.
-Community Cloud의 실행 파일은 app.py이고 의존성은 uv.lock에 고정되어 있습니다. 시작 화면은 예시 데이터를 표시합니다.
