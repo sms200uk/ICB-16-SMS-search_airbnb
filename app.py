@@ -1,6 +1,4 @@
 import json
-import os
-import time
 from dataclasses import asdict
 from datetime import date
 from urllib.parse import urlencode
@@ -10,7 +8,7 @@ import httpx
 import streamlit as st
 
 from analysis_data import analyze, preview, won
-from collector import Search, collect_detail, fetch_search_feed, history, load_stays, read_detail, save_search
+from collector import Search, approved_feed_url, collect_detail, fetch_search_feed, history, load_stays, read_detail, save_search
 
 st.set_page_config(page_title="Airbnb 숙소 탐색", page_icon="🏝️", layout="wide")
 st.html("""<style>
@@ -42,7 +40,7 @@ def route_url(page, **values):
 for route, label in pages.items():
     st.sidebar.markdown(f"[{label}]({route_url(route)})")
 
-feed_enabled = bool(os.environ.get("STAYS_SEARCH_FEED_URL", "").strip())
+feed_enabled = approved_feed_url() is not None
 with st.sidebar.form("search_conditions"):
     st.subheader("검색 조건")
     countries = ["베트남", "대한민국", "일본", "태국", "싱가포르", "미국", "프랑스", "기타"]
@@ -57,7 +55,7 @@ with st.sidebar.form("search_conditions"):
     search_now = st.form_submit_button("검색 및 저장", type="primary", disabled=not feed_enabled)
     show_saved = st.form_submit_button("저장된 결과 조회")
     if not feed_enabled:
-        st.caption("자동 검색에 사용할 데이터 공급자가 아직 설정되지 않았습니다.")
+        st.caption("저장·분석·공유 권한이 확인된 데이터 공급자를 설정하면 자동 검색을 사용할 수 있습니다.")
     if search_now or show_saved:
         country = other_country if country_option == "기타" else country_option
         try:
@@ -146,7 +144,7 @@ elif current == "collect":
     st.header("상세 수집기")
     with st.expander("검색 결과 파일 가져오기"):
         uploaded = st.file_uploader("StaysSearch Response JSON", type="json")
-        st.caption("자동 검색을 사용할 수 없는 경우 현재 조건과 일치하는 응답을 가져옵니다.")
+        st.caption("저장·분석·공유가 허용된 파일을 현재 검색 조건에 맞춰 가져옵니다.")
         if st.button("JSON 가져오기", disabled=uploaded is None):
             try:
                 count = save_search(json.load(uploaded), search=active)
@@ -166,7 +164,6 @@ elif current == "collect":
     columns[1].metric("최근 시도 실패", sum(status == "실패" for status in latest.values()))
     columns[2].metric("시도 전", len(rows) - len(latest))
 
-    allowed = st.checkbox("상세 페이지 자동 접근이 허용된 환경입니다.")
     files = st.file_uploader("저장한 상세 HTML · 파일명은 숙소ID.html", type=["html", "htm"],
                              accept_multiple_files=True, key="details")
     html_by_id = {file.name.rsplit(".", 1)[0]: file for file in files}
@@ -179,15 +176,12 @@ elif current == "collect":
         keys = [entry["숙소ID"] for entry in selected if entry["선택"]]
         if st.button("선택 항목 상세 수집", type="primary", disabled=not keys):
             missing = [key for key in keys if key not in html_by_id]
-            if missing and not allowed:
-                st.error("선택한 항목에 해당하는 HTML을 업로드하거나 허용된 환경에서 자동 접근을 선택해 주세요.")
+            if missing:
+                st.error("선택한 숙소의 사용 권한이 있는 상세 HTML을 업로드해 주세요.")
             else:
                 progress = st.progress(0, text="상세 수집 시작")
                 for index, key in enumerate(keys, 1):
-                    file = html_by_id.get(key)
-                    html = file.getvalue().decode("utf-8-sig", errors="replace") if file else None
-                    if index > 1 and html is None:
-                        time.sleep(1)
+                    html = html_by_id[key].getvalue().decode("utf-8-sig", errors="replace")
                     result = collect_detail(by_id[key], html, path)
                     progress.progress(index / len(keys), text=f"{index}/{len(keys)} · {key} · {'완료' if result else '실패'}")
                 st.session_state.import_message = f"선택한 상세 {len(keys)}건의 처리 결과를 이력에 기록했습니다."

@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from scrapling import Selector
@@ -87,22 +87,23 @@ def search_payload(search=None, *, place_id="", acp_id=""):
                                                        rawParams=filters(dict(params, itemsPerGrid="18")))))
 
 
-def remote_search(search=None, *, place_id="", acp_id=""):
-    response = httpx.post(f"{BASE}/api/v3/StaysSearch/{HASH}",
-                          params=dict(operationName="StaysSearch", locale="ko", currency="KRW"),
-                          json=search_payload(search, place_id=place_id, acp_id=acp_id), timeout=20)
-    response.raise_for_status()
-    if "json" not in response.headers.get("content-type", ""):
-        raise ValueError("검색 응답이 JSON이 아닙니다.")
-    return response.json()
+def approved_feed_url():
+    endpoint = os.environ.get("STAYS_SEARCH_FEED_URL", "").strip()
+    license_ref = os.environ.get("STAYS_FEED_LICENSE_REF", "").strip()
+    if not endpoint or not license_ref:
+        return None
+    parts = urlsplit(endpoint)
+    if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+            or "/api/v3/stayssearch" in parts.path.lower()):
+        return None
+    return endpoint
 
 
 def fetch_search_feed(search):
-    """Retrieve a StaysSearch-shaped response from an operator-configured data provider."""
-    endpoint = os.environ.get("STAYS_SEARCH_FEED_URL", "").strip()
-    parts = urlsplit(endpoint)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-        raise ValueError("관리자가 승인된 HTTPS 검색 공급 URL을 설정해야 합니다.")
+    """Retrieve a normalized search response from the operator's licensed provider."""
+    endpoint = approved_feed_url()
+    if endpoint is None:
+        raise ValueError("관리자가 승인된 HTTPS 공급 URL과 이용 권한 문서 식별자를 설정해야 합니다.")
     token = os.environ.get("STAYS_SEARCH_FEED_TOKEN", "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     filters = dict(asdict(search), locale="ko", currency="KRW")
@@ -262,16 +263,7 @@ def collect_detail(row, html=None, path=DB):
     key = row["id"]
     try:
         if html is None:
-            url = f"{BASE}/rooms/{key}"
-            if room_id(key) != key:
-                raise ValueError("원본 숙소 ID가 필요합니다.")
-            room_params = dict(parse_qsl(urlsplit(row.get("url") or "").query)) or Search().room_params
-            response = httpx.get(url, params=room_params,
-                                 timeout=20, follow_redirects=False)
-            response.raise_for_status()
-            if "text/html" not in response.headers.get("content-type", ""):
-                raise ValueError("상세 응답이 HTML이 아닙니다.")
-            html = response.text
+            raise ValueError("저장·표시 권한이 있는 상세 HTML을 업로드해 주세요.")
         detail = parse_detail(html)
         with database(path) as conn:
             conn.execute("INSERT OR REPLACE INTO details VALUES (?,?)",
@@ -279,7 +271,7 @@ def collect_detail(row, html=None, path=DB):
             conn.execute("INSERT INTO attempts(stay_id,status,message) VALUES (?,?,?)",
                          (key, "완료", "숙소 상세 저장"))
         return True
-    except (ValueError, httpx.HTTPError) as error:
+    except ValueError as error:
         with database(path) as conn:
             conn.execute("INSERT INTO attempts(stay_id,status,message) VALUES (?,?,?)",
                          (key, "실패", str(error)))
@@ -290,7 +282,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="StaysSearch 응답 수집 및 저장")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--response", type=Path)
-    source.add_argument("--authorized-live", action="store_true", help="자동 접근이 허용된 경우 POST 실행")
+    source.add_argument("--approved-feed", action="store_true", help="설정된 승인 공급원에서 검색")
     args = parser.parse_args()
-    document = remote_search() if args.authorized_live else json.loads(args.response.read_text(encoding="utf-8-sig"))
+    document = fetch_search_feed(Search()) if args.approved_feed else json.loads(args.response.read_text(encoding="utf-8-sig"))
     print(f"{save_search(document)}개 숙소 저장")
